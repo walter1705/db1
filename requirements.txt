@@ -1,0 +1,4 @@
+PySide6>=6.7,<7.0
+pyodbc>=5.1,<6.0
+bcrypt>=4.1,<5.0
+reportlab>=4.2,<5.0

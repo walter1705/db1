@@ -23,7 +23,7 @@ CREATE TABLE Usuario (
 CREATE TABLE Confederacion (
     id_confederacion INT IDENTITY(1,1) PRIMARY KEY,
     nombre VARCHAR(100) UNIQUE NOT NULL,
-    siglas VARCHAR(10) NOT NULL
+    siglas VARCHAR(10) UNIQUE NOT NULL
 );
 
 CREATE TABLE PaisAnfitrion (
@@ -33,7 +33,7 @@ CREATE TABLE PaisAnfitrion (
 
 CREATE TABLE Grupo (
     id_grupo INT IDENTITY(1,1) PRIMARY KEY,
-    nombre_grupo CHAR(1) NOT NULL CHECK (nombre_grupo IN ('A','B','C','D','E','F','G','H','I','J','K','L'))
+    nombre_grupo CHAR(1) UNIQUE NOT NULL CHECK (nombre_grupo IN ('A','B','C','D','E','F','G','H','I','J','K','L'))
 );
 
 -- =====================================================
@@ -128,24 +128,34 @@ CREATE INDEX idx_jugador_valor ON Jugador(valor_mercado);
 CREATE INDEX idx_partido_fecha ON Partido(fecha_hora);
 CREATE INDEX idx_partido_estadio ON Partido(id_estadio);
 CREATE INDEX idx_bitacora_usuario ON Bitacora(id_usuario);
+CREATE INDEX idx_bitacora_ingreso ON Bitacora(fecha_hora_ingreso);
+CREATE INDEX idx_bitacora_salida ON Bitacora(fecha_hora_salida);
 
 -- =====================================================
 -- INSERTS
 -- =====================================================
 
 INSERT INTO Usuario (nombre_usuario, contrasena_hash, tipo_usuario)
-VALUES ('admin','8c6976e5b5410415bde908bd4dee15dfb167a9c873fc4bb8a81f6f2ab448a918','Administrador');
+VALUES (
+    'admin',
+    '$2b$12$JZkIlYnIf6u2.BVXlTQKCuG/i6zA7OACsuwi83P7CkDl6dcZNB3vC',
+    'Administrador'
+);
 
 INSERT INTO Confederacion (nombre, siglas) VALUES
 ('UEFA','UEFA'),
 ('CONMEBOL','CONMEBOL'),
-('CONCACAF','CONCACAF');
+('CONCACAF','CONCACAF'),
+('CAF','CAF'),
+('AFC','AFC'),
+('OFC','OFC');
 
 INSERT INTO PaisAnfitrion (nombre) VALUES
 ('México'),('Estados Unidos'),('Canadá');
 
 INSERT INTO Grupo (nombre_grupo) VALUES
-('A'),('B'),('C'),('D');
+('A'),('B'),('C'),('D'),('E'),('F'),('G'),('H'),('I'),('J'),('K'),('L');
+GO
 
 -- =====================================================
 -- VISTAS
@@ -156,6 +166,26 @@ SELECT j.*, e.nombre AS equipo, c.nombre AS confederacion
 FROM Jugador j
 JOIN Equipo e ON j.id_equipo = e.id_equipo
 JOIN Confederacion c ON e.id_confederacion = c.id_confederacion;
+GO
+
+-- =====================================================
+-- FUNCIÓN
+-- =====================================================
+
+CREATE FUNCTION f_calcular_edad_jugador (@fecha DATE)
+RETURNS INT
+AS
+BEGIN
+    DECLARE @edad INT;
+
+    SET @edad = DATEDIFF(YEAR, @fecha, GETDATE());
+
+    IF DATEADD(YEAR, @edad, @fecha) > CAST(GETDATE() AS DATE)
+        SET @edad = @edad - 1;
+
+    RETURN @edad;
+END;
+GO
 
 -- =====================================================
 -- PROCEDIMIENTOS (ADAPTADOS)
@@ -164,6 +194,8 @@ JOIN Confederacion c ON e.id_confederacion = c.id_confederacion;
 CREATE PROCEDURE sp_jugador_mas_costoso_por_confederacion
 AS
 BEGIN
+    SET NOCOUNT ON;
+
     SELECT c.nombre, j.nombre, j.valor_mercado
     FROM Jugador j
     JOIN Equipo e ON j.id_equipo = e.id_equipo
@@ -177,15 +209,71 @@ BEGIN
 END;
 GO
 
--- =====================================================
--- FUNCIÓN
--- =====================================================
-
-CREATE FUNCTION f_calcular_edad_jugador (@fecha DATE)
-RETURNS INT
+CREATE PROCEDURE sp_partidos_por_estadio
+    @id_estadio INT
 AS
 BEGIN
-    RETURN DATEDIFF(YEAR, @fecha, GETDATE());
+    SET NOCOUNT ON;
+
+    SELECT
+        p.id_partido,
+        p.fecha_hora,
+        es.nombre AS estadio,
+        g.nombre_grupo,
+        el.nombre AS equipo_local,
+        ev.nombre AS equipo_visitante,
+        p.goles_local,
+        p.goles_visitante
+    FROM Partido p
+    JOIN Estadio es ON es.id_estadio = p.id_estadio
+    JOIN Grupo g ON g.id_grupo = p.id_grupo
+    JOIN Equipo el ON el.id_equipo = p.id_equipo_local
+    JOIN Equipo ev ON ev.id_equipo = p.id_equipo_visitante
+    WHERE p.id_estadio = @id_estadio
+    ORDER BY p.fecha_hora;
+END;
+GO
+
+CREATE PROCEDURE sp_equipo_mas_costoso_por_pais_anfitrion
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    WITH equipos_por_pais AS (
+        SELECT
+            pa.nombre AS pais_anfitrion,
+            e.nombre AS equipo,
+            e.valor_total_equipo,
+            ROW_NUMBER() OVER (
+                PARTITION BY pa.id_pais_anfitrion
+                ORDER BY e.valor_total_equipo DESC, e.nombre
+            ) AS fila
+        FROM PaisAnfitrion pa
+        JOIN Ciudad ci ON ci.id_pais_anfitrion = pa.id_pais_anfitrion
+        JOIN Estadio es ON es.id_ciudad = ci.id_ciudad
+        JOIN Partido p ON p.id_estadio = es.id_estadio
+        JOIN Equipo e ON e.id_equipo IN (p.id_equipo_local, p.id_equipo_visitante)
+    )
+    SELECT pais_anfitrion, equipo, valor_total_equipo
+    FROM equipos_por_pais
+    WHERE fila = 1
+    ORDER BY pais_anfitrion;
+END;
+GO
+
+CREATE PROCEDURE sp_jugadores_menores_21
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    SELECT
+        e.nombre AS equipo,
+        COUNT(*) AS cantidad_jugadores_menores_21
+    FROM Jugador j
+    JOIN Equipo e ON e.id_equipo = j.id_equipo
+    WHERE dbo.f_calcular_edad_jugador(j.fecha_nacimiento) < 21
+    GROUP BY e.nombre
+    ORDER BY cantidad_jugadores_menores_21 DESC, e.nombre;
 END;
 GO
 
@@ -198,11 +286,20 @@ ON Jugador
 AFTER INSERT, UPDATE, DELETE
 AS
 BEGIN
-    UPDATE Equipo
-    SET valor_total_equipo = (
-        SELECT ISNULL(SUM(valor_mercado),0)
-        FROM Jugador
-        WHERE Jugador.id_equipo = Equipo.id_equipo
-    );
+    SET NOCOUNT ON;
+
+    WITH equipos_afectados AS (
+        SELECT id_equipo FROM inserted
+        UNION
+        SELECT id_equipo FROM deleted
+    )
+    UPDATE e
+    SET valor_total_equipo = ISNULL((
+        SELECT SUM(j.valor_mercado)
+        FROM Jugador j
+        WHERE j.id_equipo = e.id_equipo
+    ), 0)
+    FROM Equipo e
+    JOIN equipos_afectados ea ON ea.id_equipo = e.id_equipo;
 END;
 GO
